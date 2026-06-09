@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Sweepstakes Command Center"
+version = "1.0.0"
+id = "artifacts/sweepstakes"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 20689
+
+[services.development]
+run = "pnpm --filter @workspace/sweepstakes run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/sweepstakes", "run", "build" ]
+publicDir = "artifacts/sweepstakes/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "20689"
+BASE_PATH = "/"

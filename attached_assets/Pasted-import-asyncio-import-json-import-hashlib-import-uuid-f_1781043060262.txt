@@ -1,0 +1,640 @@
+import asyncio
+import json
+import hashlib
+import uuid
+from datetime import datetime, timedelta
+from dataclasses import dataclass
+from typing import List, Optional
+
+import httpx
+from bs4 import BeautifulSoup
+from fastapi import FastAPI, Query, Body
+from fastapi.responses import HTMLResponse
+from replit import db
+from anthropic import Anthropic
+from dotenv import load_dotenv
+import os
+
+# =========================
+# CONFIG
+# =========================
+
+load_dotenv()
+
+CLAUDE_API_KEY = os.getenv("CLAUDE_API_KEY")
+USER_EMAIL = os.getenv("USER_EMAIL", "you@example.com")
+USER_REGION = os.getenv("USER_REGION", "US")
+RUN_INTERVAL_MINUTES = int(os.getenv("RUN_INTERVAL_MINUTES", "60"))
+
+SCORING_WEIGHTS = {
+    "local_bonus": 2.0,
+    "amoe_bonus": 1.5,
+    "low_competition_bonus": 2.5,
+    "high_value_bonus": 1.0,
+    "effort_penalty": -1.5,
+}
+
+client = Anthropic(api_key=CLAUDE_API_KEY)
+
+# =========================
+# MODELS
+# =========================
+
+@dataclass
+class Contest:
+    id: str
+    title: str
+    url: str
+    sponsor: str
+    prize: str
+    value_estimate: float
+    region: str
+    end_date: datetime
+    amoe: bool
+    effort_level: str  # "low", "medium", "high"
+    competition_level: str  # "unknown", "low", "medium", "high"
+    score: float = 0.0
+
+
+@dataclass
+class Entry:
+    id: str
+    contest_id: str
+    entered_at: datetime
+    outcome: Optional[str] = None  # "win", "loss", or None
+
+
+# =========================
+# STORAGE (REPLIT DB)
+# =========================
+
+def _contest_key(contest_id: str) -> str:
+    return f"contest:{contest_id}"
+
+
+def _entry_key(entry_id: str) -> str:
+    return f"entry:{entry_id}"
+
+
+def save_contest(contest: Contest) -> None:
+    db[_contest_key(contest.id)] = json.dumps({
+        "id": contest.id,
+        "title": contest.title,
+        "url": contest.url,
+        "sponsor": contest.sponsor,
+        "prize": contest.prize,
+        "value_estimate": contest.value_estimate,
+        "region": contest.region,
+        "end_date": contest.end_date.isoformat(),
+        "amoe": contest.amoe,
+        "effort_level": contest.effort_level,
+        "competition_level": contest.competition_level,
+        "score": contest.score,
+    })
+
+
+def get_all_contests() -> List[Contest]:
+    contests: List[Contest] = []
+    for key in db.keys():
+        if key.startswith("contest:"):
+            raw = json.loads(db[key])
+            contests.append(
+                Contest(
+                    id=raw["id"],
+                    title=raw["title"],
+                    url=raw["url"],
+                    sponsor=raw["sponsor"],
+                    prize=raw["prize"],
+                    value_estimate=raw["value_estimate"],
+                    region=raw["region"],
+                    end_date=datetime.fromisoformat(raw["end_date"]),
+                    amoe=raw["amoe"],
+                    effort_level=raw["effort_level"],
+                    competition_level=raw["competition_level"],
+                    score=raw["score"],
+                )
+            )
+    return contests
+
+
+def save_entry(entry: Entry) -> None:
+    db[_entry_key(entry.id)] = json.dumps({
+        "id": entry.id,
+        "contest_id": entry.contest_id,
+        "entered_at": entry.entered_at.isoformat(),
+        "outcome": entry.outcome,
+    })
+
+
+def get_entries() -> List[Entry]:
+    entries: List[Entry] = []
+    for key in db.keys():
+        if key.startswith("entry:"):
+            raw = json.loads(db[key])
+            entries.append(
+                Entry(
+                    id=raw["id"],
+                    contest_id=raw["contest_id"],
+                    entered_at=datetime.fromisoformat(raw["entered_at"]),
+                    outcome=raw.get("outcome"),
+                )
+            )
+    return entries
+
+
+# =========================
+# SCRAPERS
+# =========================
+
+async def fetch_html(url: str) -> str:
+    async with httpx.AsyncClient(timeout=15) as client_http:
+        resp = await client_http.get(url)
+        resp.raise_for_status()
+        return resp.text
+
+
+def soup_from_html(html: str) -> BeautifulSoup:
+    return BeautifulSoup(html, "html.parser")
+
+
+async def scrape_example_site() -> List[Contest]:
+    url = "https://example-sweepstakes-site.com"
+    html = await fetch_html(url)
+    soup = soup_from_html(html)
+
+    contests: List[Contest] = []
+
+    for card in soup.select(".contest-card"):
+        title = card.select_one(".title").get_text(strip=True)
+        link = card.select_one("a")["href"]
+        full_url = link if link.startswith("http") else url + link
+        sponsor = card.select_one(".sponsor").get_text(strip=True)
+        prize = card.select_one(".prize").get_text(strip=True)
+
+        value_estimate = 100.0
+        region = "US"
+        end_date = datetime.utcnow() + timedelta(days=7)
+        amoe = "AMOE" in card.get_text()
+        effort_level = "low"
+        competition_level = "unknown"
+
+        contest_id = hashlib.sha256(full_url.encode()).hexdigest()[:16]
+
+        contests.append(
+            Contest(
+                id=contest_id,
+                title=title,
+                url=full_url,
+                sponsor=sponsor,
+                prize=prize,
+                value_estimate=value_estimate,
+                region=region,
+                end_date=end_date,
+                amoe=amoe,
+                effort_level=effort_level,
+                competition_level=competition_level,
+            )
+        )
+
+    return contests
+
+
+async def scrape_brand_promos() -> List[Contest]:
+    url = "https://brand-promos.example.com/sweepstakes"
+    html = await fetch_html(url)
+    soup = soup_from_html(html)
+
+    contests: List[Contest] = []
+
+    for card in soup.select(".promo-card"):
+        title = card.select_one(".promo-title").get_text(strip=True)
+        link = card.select_one("a")["href"]
+        full_url = link if link.startswith("http") else url + link
+        sponsor = card.select_one(".brand-name").get_text(strip=True)
+        prize = card.select_one(".promo-prize").get_text(strip=True)
+
+        value_estimate = 250.0
+        region = "US"
+        end_date = datetime.utcnow() + timedelta(days=14)
+        amoe = "mail-in" in card.get_text().lower()
+        effort_level = "medium"
+        competition_level = "unknown"
+
+        contest_id = hashlib.sha256(full_url.encode()).hexdigest()[:16]
+
+        contests.append(
+            Contest(
+                id=contest_id,
+                title=title,
+                url=full_url,
+                sponsor=sponsor,
+                prize=prize,
+                value_estimate=value_estimate,
+                region=region,
+                end_date=end_date,
+                amoe=amoe,
+                effort_level=effort_level,
+                competition_level=competition_level,
+            )
+        )
+
+    return contests
+
+
+async def scrape_blog_giveaways() -> List[Contest]:
+    url = "https://giveaway-blog.example.com"
+    html = await fetch_html(url)
+    soup = soup_from_html(html)
+
+    contests: List[Contest] = []
+
+    for post in soup.select(".giveaway-post"):
+        title = post.select_one("h2").get_text(strip=True)
+        link = post.select_one("a")["href"]
+        full_url = link if link.startswith("http") else url + link
+        sponsor = "Giveaway Blog"
+        prize = post.select_one(".prize").get_text(strip=True)
+
+        value_estimate = 50.0
+        region = "US"
+        end_date = datetime.utcnow() + timedelta(days=5)
+        amoe = "no purchase necessary" in post.get_text().lower()
+        effort_level = "low"
+        competition_level = "unknown"
+
+        contest_id = hashlib.sha256(full_url.encode()).hexdigest()[:16]
+
+        contests.append(
+            Contest(
+                id=contest_id,
+                title=title,
+                url=full_url,
+                sponsor=sponsor,
+                prize=prize,
+                value_estimate=value_estimate,
+                region=region,
+                end_date=end_date,
+                amoe=amoe,
+                effort_level=effort_level,
+                competition_level=competition_level,
+            )
+        )
+
+    return contests
+
+
+SCRAPERS = {
+    "example_site": scrape_example_site,
+    "brand_promos": scrape_brand_promos,
+    "blog_giveaways": scrape_blog_giveaways,
+}
+
+
+async def run_all_scrapers() -> List[Contest]:
+    contests: List[Contest] = []
+    for name, scraper_func in SCRAPERS.items():
+        try:
+            site_contests = await scraper_func()
+            contests.extend(site_contests)
+        except Exception as e:
+            print(f"[SCRAPER ERROR] {name}: {e}")
+    return contests
+
+
+# =========================
+# AI CLASSIFICATION + SCORING
+# =========================
+
+def classify_with_claude(contest: Contest, user_region: str = USER_REGION) -> Contest:
+    prompt = f"""
+You are analyzing a sweepstakes contest for a serious entrant.
+
+Contest:
+Title: {contest.title}
+Sponsor: {contest.sponsor}
+Prize: {contest.prize}
+URL: {contest.url}
+Region: {contest.region}
+
+Task:
+1. Estimate competition level: one of ["low", "medium", "high"].
+2. Estimate effort level to enter: one of ["low", "medium", "high"].
+3. Indicate if AMOE (alternate method of entry, e.g., mail-in, no purchase necessary) is likely: true/false.
+4. Roughly estimate prize value in USD as a number.
+
+Respond ONLY in JSON with keys:
+competition_level, effort_level, amoe, value_estimate
+"""
+
+    resp = client.messages.create(
+        model="claude-3-opus-20240229",
+        max_tokens=256,
+        temperature=0.2,
+        messages=[{"role": "user", "content": prompt}],
+    )
+
+    text = resp.content[0].text
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = {
+            "competition_level": contest.competition_level,
+            "effort_level": contest.effort_level,
+            "amoe": contest.amoe,
+            "value_estimate": contest.value_estimate,
+        }
+
+    contest.competition_level = data.get("competition_level", contest.competition_level)
+    contest.effort_level = data.get("effort_level", contest.effort_level)
+    contest.amoe = bool(data.get("amoe", contest.amoe))
+    contest.value_estimate = float(data.get("value_estimate", contest.value_estimate))
+
+    return contest
+
+
+def score_contest(contest: Contest, user_region: str = USER_REGION) -> float:
+    score = 0.0
+
+    if contest.region == user_region:
+        score += SCORING_WEIGHTS["local_bonus"]
+
+    if contest.amoe:
+        score += SCORING_WEIGHTS["amoe_bonus"]
+
+    if contest.value_estimate >= 500:
+        score += SCORING_WEIGHTS["high_value_bonus"]
+
+    if contest.competition_level == "low":
+        score += SCORING_WEIGHTS["low_competition_bonus"]
+    elif contest.competition_level == "high":
+        score -= 1.0
+
+    if contest.effort_level == "high":
+        score += SCORING_WEIGHTS["effort_penalty"]
+
+    return score
+
+
+# =========================
+# DIGEST + NOTIFICATIONS (stub)
+# =========================
+
+def build_digest(contests: List[Contest], limit: int = 10) -> str:
+    sorted_contests = sorted(contests, key=lambda c: c.score, reverse=True)
+    top = sorted_contests[:limit]
+
+    lines = ["Your AI-optimized sweepstakes digest:\n"]
+    for c in top:
+        lines.append(
+            f"- {c.title} ({c.prize})\n"
+            f"  URL: {c.url}\n"
+            f"  Region: {c.region} | AMOE: {c.amoe} | Score: {c.score:.2f}\n"
+        )
+    return "\n".join(lines)
+
+
+def send_email_digest(to_email: str, digest_text: str) -> None:
+    # Replace with real email API integration later
+    print(f"Sending digest to {to_email}:\n{digest_text}")
+
+
+# =========================
+# FASTAPI APP + UI
+# =========================
+
+app = FastAPI()
+LAST_RUN: Optional[datetime] = None
+
+
+async def run_discovery_cycle():
+    global LAST_RUN
+    print("Running discovery cycle across all scrapers...")
+    contests = await run_all_scrapers()
+
+    for contest in contests:
+        contest = classify_with_claude(contest, user_region=USER_REGION)
+        contest.score = score_contest(contest, user_region=USER_REGION)
+        save_contest(contest)
+
+    all_contests = get_all_contests()
+    digest = build_digest(all_contests)
+    send_email_digest(USER_EMAIL, digest)
+
+    LAST_RUN = datetime.utcnow()
+    print("Discovery cycle complete.")
+
+
+@app.on_event("startup")
+async def startup_event():
+    asyncio.create_task(scheduler_loop())
+
+
+async def scheduler_loop():
+    global LAST_RUN
+    while True:
+        now = datetime.utcnow()
+        if LAST_RUN is None or now - LAST_RUN > timedelta(minutes=RUN_INTERVAL_MINUTES):
+            await run_discovery_cycle()
+        await asyncio.sleep(60)
+
+
+@app.get("/", response_class=HTMLResponse)
+def ui():
+    return """
+<!DOCTYPE html>
+<html>
+<head>
+  <title>AI Sweepstakes Command Center</title>
+  <style>
+    body { font-family: sans-serif; margin: 20px; }
+    label { margin-right: 10px; }
+    .contest { margin-bottom: 12px; padding: 8px; border: 1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <h1>AI Sweepstakes Command Center</h1>
+  <div>
+    <label><input type="checkbox" id="localOnly" checked> Local only</label>
+    <label><input type="checkbox" id="amoeOnly"> AMOE only</label>
+    <label><input type="checkbox" id="lowEffortOnly" checked> Low effort only</label>
+    <button onclick="loadContests()">Refresh</button>
+  </div>
+  <hr>
+  <div id="contests"></div>
+
+  <script>
+    async function loadContests() {
+      const localOnly = document.getElementById('localOnly').checked;
+      const amoeOnly = document.getElementById('amoeOnly').checked;
+      const lowEffortOnly = document.getElementById('lowEffortOnly').checked;
+
+      const params = new URLSearchParams();
+      params.append('local_only', localOnly);
+      params.append('amoe_only', amoeOnly);
+      params.append('low_effort_only', lowEffortOnly);
+
+      const res = await fetch('/contests_filtered?' + params.toString());
+      const data = await res.json();
+
+      const container = document.getElementById('contests');
+      container.innerHTML = '';
+
+      data.forEach(c => {
+        const div = document.createElement('div');
+        div.className = 'contest';
+        div.innerHTML = `
+          <strong>${c.title}</strong> (${c.prize})<br>
+          Score: ${c.score.toFixed(2)} | Region: ${c.region} | AMOE: ${c.amoe} | Effort: ${c.effort_level}<br>
+          <a href="${c.url}" target="_blank">Open</a> |
+          <button onclick="logEntry('${c.id}')">Mark Entered</button>
+        `;
+        container.appendChild(div);
+      });
+    }
+
+    async function logEntry(contestId) {
+      await fetch('/entries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contest_id: contestId })
+      });
+      alert('Entry logged.');
+    }
+
+    loadContests();
+  </script>
+</body>
+</html>
+    """
+
+
+@app.get("/contests_filtered")
+def contests_filtered(
+    local_only: bool = Query(False),
+    amoe_only: bool = Query(False),
+    low_effort_only: bool = Query(False),
+    user_region: str = USER_REGION,
+):
+    contests = get_all_contests()
+    filtered: List[Contest] = []
+
+    for c in contests:
+        if local_only and c.region != user_region:
+            continue
+        if amoe_only and not c.amoe:
+            continue
+        if low_effort_only and c.effort_level != "low":
+            continue
+        filtered.append(c)
+
+    return [
+        {
+            "id": c.id,
+            "title": c.title,
+            "url": c.url,
+            "prize": c.prize,
+            "score": c.score,
+            "region": c.region,
+            "amoe": c.amoe,
+            "competition_level": c.competition_level,
+            "effort_level": c.effort_level,
+        }
+        for c in filtered
+    ]
+
+
+@app.post("/entries")
+def create_entry(payload: dict = Body(...)):
+    contest_id = payload["contest_id"]
+    entry = Entry(
+        id=str(uuid.uuid4()),
+        contest_id=contest_id,
+        entered_at=datetime.utcnow(),
+    )
+    save_entry(entry)
+    return {"status": "ok", "entry_id": entry.id}
+
+
+@app.post("/entries/outcome")
+def set_entry_outcome(payload: dict = Body(...)):
+    entry_id = payload["entry_id"]
+    outcome = payload["outcome"]  # "win" or "loss"
+
+    entries = get_entries()
+    for e in entries:
+        if e.id == entry_id:
+            e.outcome = outcome
+            save_entry(e)
+            break
+
+    return {"status": "ok"}
+
+
+# Optional: manual scoring refinement hook
+def refine_scoring_with_claude():
+    contests = {c.id: c for c in get_all_contests()}
+    entries = get_entries()
+
+    history = []
+    for e in entries:
+        c = contests.get(e.contest_id)
+        if not c or not e.outcome:
+            continue
+        history.append({
+            "title": c.title,
+            "region": c.region,
+            "amoe": c.amoe,
+            "effort_level": c.effort_level,
+            "competition_level": c.competition_level,
+            "value_estimate": c.value_estimate,
+            "outcome": e.outcome,
+        })
+
+    prompt = f"""
+You are optimizing scoring weights for an AI sweepstakes discovery system.
+
+Current weights:
+{json.dumps(SCORING_WEIGHTS, indent=2)}
+
+History of entries (each item has features + outcome):
+{json.dumps(history, indent=2)}
+
+Task:
+1. Identify which features correlate most with wins.
+2. Suggest updated numeric weights for:
+   - local_bonus
+   - amoe_bonus
+   - low_competition_bonus
+   - high_value_bonus
+   - effort_penalty
+3. Explain briefly why.
+
+Respond ONLY in JSON:
+{{
+  "new_weights": {{
+    "local_bonus": number,
+    "amoe_bonus": number,
+    "low_competition_bonus": number,
+    "high_value_bonus": number,
+    "effort_penalty": number
+  }},
+  "notes": "short explanation"
+}}
+"""
+
+    resp = client.messages.create(
+        model="claude-3-opus-20240229",
+        max_tokens=512,
+        temperature=0.2,
+        messages=[{"role": "user", "content": prompt}],
+    )
+
+    text = resp.content[0].text
+    try:
+        data = json.loads(text)
+        new_weights = data.get("new_weights", {})
+        print("Claude suggested new weights:", new_weights)
+        print("Notes:", data.get("notes"))
+    except Exception as e:
+        print("Failed to parse Claude scoring refinement:", e)
+        print("Raw response:", text)
