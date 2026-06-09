@@ -3,13 +3,19 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Sweepstakes Command Center API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: contests
+    description: Contest discovery and management
+  - name: entries
+    description: Entry tracking
+  - name: settings
+    description: App settings and scoring weights
 paths:
   /healthz:
     get:
@@ -24,6 +30,290 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /contests:
+    get:
+      operationId: listContests
+      tags: [contests]
+      summary: List all contests with optional filters
+      parameters:
+        - name: local_only
+          in: query
+          schema:
+            type: boolean
+        - name: amoe_only
+          in: query
+          schema:
+            type: boolean
+        - name: low_effort_only
+          in: query
+          schema:
+            type: boolean
+        - name: region
+          in: query
+          schema:
+            type: string
+        - name: min_score
+          in: query
+          schema:
+            type: number
+      responses:
+        "200":
+          description: List of contests
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Contest"
+    post:
+      operationId: createContest
+      tags: [contests]
+      summary: Manually add a contest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContestInput"
+      responses:
+        "201":
+          description: Created contest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contest"
+
+  /contests/discover:
+    post:
+      operationId: discoverContests
+      tags: [contests]
+      summary: Trigger AI-powered contest discovery and scoring
+      responses:
+        "200":
+          description: Discovery result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverResult"
+
+  /contests/stats:
+    get:
+      operationId: getContestStats
+      tags: [contests]
+      summary: Get dashboard stats
+      responses:
+        "200":
+          description: Stats summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContestStats"
+
+  /contests/{id}:
+    get:
+      operationId: getContest
+      tags: [contests]
+      summary: Get a single contest
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Contest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contest"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    patch:
+      operationId: updateContest
+      tags: [contests]
+      summary: Update a contest
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContestUpdate"
+      responses:
+        "200":
+          description: Updated contest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contest"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    delete:
+      operationId: deleteContest
+      tags: [contests]
+      summary: Delete a contest
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /contests/{id}/classify:
+    post:
+      operationId: classifyContest
+      tags: [contests]
+      summary: Re-classify a single contest with AI
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Updated contest with AI classification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contest"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /entries:
+    get:
+      operationId: listEntries
+      tags: [entries]
+      summary: List all entries
+      responses:
+        "200":
+          description: List of entries with contest info
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EntryWithContest"
+    post:
+      operationId: createEntry
+      tags: [entries]
+      summary: Log a contest entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EntryInput"
+      responses:
+        "201":
+          description: Created entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entry"
+
+  /entries/{id}:
+    patch:
+      operationId: updateEntry
+      tags: [entries]
+      summary: Update entry outcome
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EntryUpdate"
+      responses:
+        "200":
+          description: Updated entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entry"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /entries/stats:
+    get:
+      operationId: getEntryStats
+      tags: [entries]
+      summary: Get entry statistics (wins, losses, pending)
+      responses:
+        "200":
+          description: Entry stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntryStats"
+
+  /settings:
+    get:
+      operationId: getSettings
+      tags: [settings]
+      summary: Get current app settings and scoring weights
+      responses:
+        "200":
+          description: Settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+    patch:
+      operationId: updateSettings
+      tags: [settings]
+      summary: Update settings and scoring weights
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsUpdate"
+      responses:
+        "200":
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +324,305 @@ components:
       required:
         - status
 
+    Contest:
+      type: object
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        url:
+          type: string
+        sponsor:
+          type: string
+        prize:
+          type: string
+        valueEstimate:
+          type: number
+        region:
+          type: string
+        endDate:
+          type: ["string", "null"]
+          format: date-time
+        amoe:
+          type: boolean
+        effortLevel:
+          type: string
+          enum: [low, medium, high]
+        competitionLevel:
+          type: string
+          enum: [unknown, low, medium, high]
+        score:
+          type: number
+        entered:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - title
+        - url
+        - sponsor
+        - prize
+        - valueEstimate
+        - region
+        - amoe
+        - effortLevel
+        - competitionLevel
+        - score
+        - entered
+        - createdAt
+
+    ContestInput:
+      type: object
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+        sponsor:
+          type: string
+        prize:
+          type: string
+        valueEstimate:
+          type: number
+        region:
+          type: string
+        endDate:
+          type: ["string", "null"]
+        amoe:
+          type: boolean
+        effortLevel:
+          type: string
+          enum: [low, medium, high]
+        competitionLevel:
+          type: string
+          enum: [unknown, low, medium, high]
+      required:
+        - title
+        - url
+        - sponsor
+        - prize
+
+    ContestUpdate:
+      type: object
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+        sponsor:
+          type: string
+        prize:
+          type: string
+        valueEstimate:
+          type: number
+        region:
+          type: string
+        endDate:
+          type: ["string", "null"]
+        amoe:
+          type: boolean
+        effortLevel:
+          type: string
+          enum: [low, medium, high]
+        competitionLevel:
+          type: string
+          enum: [unknown, low, medium, high]
+
+    DiscoverResult:
+      type: object
+      properties:
+        discovered:
+          type: integer
+        scored:
+          type: integer
+        message:
+          type: string
+      required:
+        - discovered
+        - scored
+        - message
+
+    ContestStats:
+      type: object
+      properties:
+        total:
+          type: integer
+        byEffort:
+          type: object
+          properties:
+            low:
+              type: integer
+            medium:
+              type: integer
+            high:
+              type: integer
+          required: [low, medium, high]
+        byCompetition:
+          type: object
+          properties:
+            low:
+              type: integer
+            medium:
+              type: integer
+            high:
+              type: integer
+            unknown:
+              type: integer
+          required: [low, medium, high, unknown]
+        amoeCount:
+          type: integer
+        avgScore:
+          type: number
+        topContest:
+          $ref: "#/components/schemas/Contest"
+      required:
+        - total
+        - byEffort
+        - byCompetition
+        - amoeCount
+        - avgScore
+
+    Entry:
+      type: object
+      properties:
+        id:
+          type: integer
+        contestId:
+          type: integer
+        enteredAt:
+          type: string
+          format: date-time
+        outcome:
+          type: ["string", "null"]
+          enum: [win, loss, null]
+        notes:
+          type: ["string", "null"]
+      required:
+        - id
+        - contestId
+        - enteredAt
+
+    EntryWithContest:
+      type: object
+      properties:
+        id:
+          type: integer
+        contestId:
+          type: integer
+        enteredAt:
+          type: string
+          format: date-time
+        outcome:
+          type: ["string", "null"]
+          enum: [win, loss, null]
+        notes:
+          type: ["string", "null"]
+        contest:
+          $ref: "#/components/schemas/Contest"
+      required:
+        - id
+        - contestId
+        - enteredAt
+        - contest
+
+    EntryInput:
+      type: object
+      properties:
+        contestId:
+          type: integer
+        notes:
+          type: string
+      required:
+        - contestId
+
+    EntryUpdate:
+      type: object
+      properties:
+        outcome:
+          type: ["string", "null"]
+          enum: [win, loss, null]
+        notes:
+          type: ["string", "null"]
+
+    EntryStats:
+      type: object
+      properties:
+        total:
+          type: integer
+        wins:
+          type: integer
+        losses:
+          type: integer
+        pending:
+          type: integer
+        winRate:
+          type: number
+        totalValueWon:
+          type: number
+      required:
+        - total
+        - wins
+        - losses
+        - pending
+        - winRate
+        - totalValueWon
+
+    Settings:
+      type: object
+      properties:
+        userRegion:
+          type: string
+        userEmail:
+          type: string
+        runIntervalMinutes:
+          type: integer
+        localBonus:
+          type: number
+        amoeBonus:
+          type: number
+        lowCompetitionBonus:
+          type: number
+        highValueBonus:
+          type: number
+        effortPenalty:
+          type: number
+      required:
+        - userRegion
+        - userEmail
+        - runIntervalMinutes
+        - localBonus
+        - amoeBonus
+        - lowCompetitionBonus
+        - highValueBonus
+        - effortPenalty
+
+    SettingsUpdate:
+      type: object
+      properties:
+        userRegion:
+          type: string
+        userEmail:
+          type: string
+        runIntervalMinutes:
+          type: integer
+        localBonus:
+          type: number
+        amoeBonus:
+          type: number
+        lowCompetitionBonus:
+          type: number
+        highValueBonus:
+          type: number
+        effortPenalty:
+          type: number
+
+    ApiError:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
