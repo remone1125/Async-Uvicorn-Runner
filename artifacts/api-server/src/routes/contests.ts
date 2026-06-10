@@ -12,6 +12,7 @@ import {
 } from "@workspace/api-zod";
 import Anthropic from "@anthropic-ai/sdk";
 import { scoreContest } from "../lib/scoring";
+import { scrapeContests } from "../lib/scraper";
 
 const router = Router();
 
@@ -131,93 +132,57 @@ router.post("/contests", async (req, res): Promise<void> => {
 router.post("/contests/discover", async (req, res): Promise<void> => {
   const settings = await getSettings();
 
-  const sampleContests = [
-    {
-      title: "Summer Sweepstakes 2026",
-      url: "https://example-sweeps.com/summer2026",
-      sponsor: "Brand Co.",
-      prize: "$5,000 Cash Prize",
-      valueEstimate: 5000,
-      region: "US",
-      amoe: true,
-      effortLevel: "low" as const,
-      competitionLevel: "medium" as const,
-    },
-    {
-      title: "Win a Dream Vacation",
-      url: "https://brand-promos.example.com/vacation",
-      sponsor: "Travel Plus",
-      prize: "7-day Caribbean Cruise",
-      valueEstimate: 3500,
-      region: "US",
-      amoe: false,
-      effortLevel: "low" as const,
-      competitionLevel: "high" as const,
-    },
-    {
-      title: "Tech Gadget Giveaway",
-      url: "https://giveaway-blog.example.com/tech",
-      sponsor: "Gizmo World",
-      prize: "Latest Smartphone + Laptop Bundle",
-      valueEstimate: 2200,
-      region: "US",
-      amoe: true,
-      effortLevel: "low" as const,
-      competitionLevel: "low" as const,
-    },
-    {
-      title: "Home Makeover Contest",
-      url: "https://home-sweeps.example.com/makeover",
-      sponsor: "DecorHome",
-      prize: "$10,000 Home Renovation",
-      valueEstimate: 10000,
-      region: "US",
-      amoe: true,
-      effortLevel: "medium" as const,
-      competitionLevel: "medium" as const,
-    },
-    {
-      title: "Foodie Festival Prize Pack",
-      url: "https://food-brands.example.com/festival",
-      sponsor: "FoodCo",
-      prize: "Year Supply of Premium Products",
-      valueEstimate: 1200,
-      region: "US",
-      amoe: false,
-      effortLevel: "low" as const,
-      competitionLevel: "unknown" as const,
-    },
-  ];
+  let scraped;
+  try {
+    scraped = await scrapeContests(15);
+  } catch {
+    res.status(502).json({ error: "Failed to fetch contests from source sites." });
+    return;
+  }
+
+  if (scraped.length === 0) {
+    res.json({ discovered: 0, scored: 0, message: "No new contests found." });
+    return;
+  }
 
   let discovered = 0;
   let scored = 0;
 
-  for (const sample of sampleContests) {
+  for (const contest of scraped) {
     const existing = await db
       .select()
       .from(contestsTable)
-      .where(eq(contestsTable.url, sample.url))
+      .where(eq(contestsTable.url, contest.url))
       .limit(1);
 
     if (existing.length > 0) continue;
 
-    let classified = { ...sample };
+    let classified = {
+      ...contest,
+      competitionLevel: contest.competitionLevel as "low" | "medium" | "high" | "unknown",
+    };
+
     try {
-      const aiResult = await classifyWithClaude(sample);
+      const aiResult = await classifyWithClaude(contest);
       if (aiResult) {
-        classified.competitionLevel = aiResult.competition_level ?? sample.competitionLevel;
-        classified.effortLevel = aiResult.effort_level ?? sample.effortLevel;
-        classified.amoe = aiResult.amoe ?? sample.amoe;
-        classified.valueEstimate = aiResult.value_estimate ?? sample.valueEstimate;
+        classified.competitionLevel = aiResult.competition_level ?? classified.competitionLevel;
+        classified.effortLevel = aiResult.effort_level ?? classified.effortLevel;
+        classified.amoe = aiResult.amoe ?? classified.amoe;
+        classified.valueEstimate = aiResult.value_estimate ?? classified.valueEstimate;
         scored++;
       }
     } catch {
-      // AI classification failed, use defaults
+      // AI classification failed, keep scraped defaults
     }
 
-    const score = scoreContest(classified, settings.userRegion, settings);
+    const endDateObj = classified.endDate ? new Date(classified.endDate) : null;
+    const score = scoreContest({ ...classified, endDate: endDateObj }, settings.userRegion, settings);
 
-    await db.insert(contestsTable).values({ ...classified, score });
+    await db.insert(contestsTable).values({
+      ...classified,
+      score,
+      endDate: endDateObj,
+    });
     discovered++;
   }
 
